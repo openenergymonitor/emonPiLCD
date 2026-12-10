@@ -28,7 +28,6 @@ import board
 from PIL import Image, ImageDraw, ImageFont
 import adafruit_ssd1306
 
-import gsmhuaweistatus
 
 path = os.path.dirname(os.path.realpath(__file__))
 # ------------------------------------------------------------------------------------
@@ -81,22 +80,25 @@ feed2_unit = config.get('general', 'feed2_unit')
 #How often the LCD is updated when a button is not pressed
 lcd_update_sec = config.getint('general', 'lcd_update_sec')
 # ------------------------------------------------------------------------------------
-# Huawei Hi-Link GSM/3G USB dongle IP address on eth1
-# ------------------------------------------------------------------------------------
-hilink_device_ip = config.get('huawei', 'hilink_device_ip')
-
-# ------------------------------------------------------------------------------------
 # I2C LCD: each I2C address will be tried in consecutive order until LCD is found
 # The first address that matches a device on the I2C bus will be used for the I2C LCD
 # ------------------------------------------------------------------------------------
 lcd_i2c = ['3c']
 # ------------------------------------------------------------------------------------
 
-# Default Startup Page
-page = default_page
-
-# Define pages in array
-pages = [
+# Page sets: the emonHP set is used when emoncms has inputs from the heat pump node
+HEATPUMP_NODE = 'heatpump'
+PAGES_DEFAULT = [
+    "System Info",
+    "Uptime",
+    "Ethernet",
+    "WiFi",
+    "WiFi AP",
+    "WiFi AP Toggle",
+    "SSH",
+    "Shutdown"
+]
+PAGES_HEATPUMP = [
     "emonHP Data",
     "Ethernet",
     "WiFi",
@@ -107,6 +109,13 @@ pages = [
     "System Info",
     "Uptime"
 ]
+# How often to check whether the heat pump node has appeared or gone (seconds)
+PAGES_CHECK_INTERVAL = 60
+
+pages = PAGES_DEFAULT
+
+# Default Startup Page
+page = 0
 
 screensaver = False
 
@@ -232,6 +241,56 @@ def buttonPress():
     updateLCD()
 
 
+def has_heatpump():
+    for inputid in r.smembers('user:inputs:1'):
+        if r.hget('input:' + inputid, 'nodeid') == HEATPUMP_NODE:
+            return True
+    return False
+
+
+def get_default_page():
+    return min(max(default_page, 0), len(pages) - 1)
+
+
+def update_pages():
+    """Pick the page set for this device. If it changes, stay on the same page
+    by name, unless still on the default page, then go to the new default."""
+    global pages, page
+    with lock:
+        new_pages = PAGES_HEATPUMP if has_heatpump() else PAGES_DEFAULT
+        if new_pages is pages:
+            return
+        on_default = page == get_default_page()
+        current = pages[page]
+        pages = new_pages
+        if on_default or current not in pages:
+            page = get_default_page()
+        else:
+            page = pages.index(current)
+    logger.info("Using " + ("emonHP" if pages is PAGES_HEATPUMP else "default") + " page set")
+
+
+def get_heatpump_inputs():
+    inputs = {}
+    for inputid in r.smembers('user:inputs:1'):
+        input_obj = r.hgetall('input:' + inputid)
+        if input_obj.get('nodeid') == HEATPUMP_NODE:
+            inputs[input_obj.get('name')] = r.hgetall('input:lastvalue:' + inputid)
+    return inputs
+
+
+def format_heatpump_power(label, lastvalue):
+    # e.g. ELEC: 0W (10s ago)
+    try:
+        updated_ago = time.time() - float(lastvalue['time'])
+        value = float(lastvalue['value'])
+    except (KeyError, TypeError, ValueError):
+        return label + ': ERROR'
+    if updated_ago >= 30:
+        return label + ': ERROR'
+    return '%s: %.0fW (%ds ago)' % (label, value, updated_ago)
+
+
 def updateLCD():
     # Lock thread to avoid LCD being corrupted if a button press interrupt interrupts the LCD update
     with lock:
@@ -245,18 +304,6 @@ def updateLCD():
     if screensaver==True:
         drawClear();
         return
-
-    # Load emoncms inputs from redis
-    inputs = {}
-    inputids = r.smembers('user:inputs:1')
-    for input in inputids:
-        input_obj = r.hgetall('input:' + input)
-        input_last_timevalue = r.hgetall('input:lastvalue:' + input)
-        # by nodeid and name
-        if input_obj['nodeid'] not in inputs:
-            inputs[input_obj['nodeid']] = {}
-        inputs[input_obj['nodeid']][input_obj['name']] = input_last_timevalue
-    
 
     if page == pages.index("System Info"):
         drawText(0,0,sd_image_version)
@@ -273,39 +320,11 @@ def updateLCD():
         drawText(0,14,'Uptime %.2f days' % (seconds / 86400),True)
         return
 
-    # Display emonTx4 data
-    if page == pages.index("emonHP Data"):
-        nodeid = 'heatpump'
-        name = 'electric_Power'
-        if nodeid in inputs:
-            if name in inputs[nodeid] and 'value' in inputs[nodeid][name]:
-                updated_ago = time.time() - float(inputs[nodeid][name]['time'])
-                value = float(inputs[nodeid][name]['value'])
-                if updated_ago < 30:
-                    # ELEC 0W (10s ago)
-                    drawText(0,0,'ELEC: %.0fW (%ds ago)' % (value, updated_ago))
-                else:
-                    drawText(0,0,'ELEC: ERROR')
-            else:
-                drawText(0,0,'ELEC: ERROR')
-        else:
-            drawText(0,0,'ELEC: ERROR')
-
-        nodeid = 'heatpump'
-        name = 'heatmeter_Power'
-        if nodeid in inputs:
-            if name in inputs[nodeid] and 'value' in inputs[nodeid][name]:
-                updated_ago = time.time() - float(inputs[nodeid][name]['time'])
-                value = float(inputs[nodeid][name]['value'])
-                if updated_ago < 30:
-                    # Heat 0W (10s ago)
-                    drawText(0,14,'HEAT: %.0fW (%ds ago)' % (value, updated_ago),True)
-                else:
-                    drawText(0,14,'HEAT: ERROR',True)
-            else:
-                drawText(0,14,'HEAT: ERROR',True)
-        else:
-            drawText(0,14,'HEAT: ERROR',True)
+    # Display emonHP data
+    if "emonHP Data" in pages and page == pages.index("emonHP Data"):
+        inputs = get_heatpump_inputs()
+        drawText(0,0,format_heatpump_power('ELEC', inputs.get('electric_Power')))
+        drawText(0,14,format_heatpump_power('HEAT', inputs.get('heatmeter_Power')),True)
         return
 
     # Now display the appropriate LCD page
@@ -450,7 +469,6 @@ def main():
     global image
 
     # Initialise some redis variables
-    r.set("gsm:active", 0)
     r.set("wlan:active", 0)
     r.set("eth:active", 0)
 
@@ -605,7 +623,9 @@ def main():
     buttonPress_time = time.time()
     lcd_update_time = time.time()
 
-    page = default_page
+    update_pages()
+    page = get_default_page()
+    pages_check_time = time.time()
     updateLCD();
 
     btn_state = 0
@@ -649,6 +669,10 @@ def main():
         
         if (now-buttonPress_time)>=300:
             screensaver = True
+
+        if (now-pages_check_time)>=PAGES_CHECK_INTERVAL:
+            pages_check_time = now
+            update_pages()
 
         #Update LCD in case it is left at a screen where values can change (e.g uptime etc)
         if (now-lcd_update_time)>=1.0:
