@@ -227,8 +227,8 @@ def updateLCD():
     # Create object for getting IP addresses of interfaces
     ipaddress = IPAddress()
     
-    if screensaver==True:
-        drawClear();
+    if screensaver:
+        drawClear()
         return
 
     if page == 0:
@@ -554,7 +554,7 @@ def main():
     lcd_update_time = time.time()
 
     page = default_page
-    updateLCD();
+    updateLCD()
 
     btn_state = 0
     btn_press_timer = 0
