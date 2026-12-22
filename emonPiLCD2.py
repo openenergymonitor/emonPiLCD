@@ -352,33 +352,41 @@ def updateLCD():
 
     # Display emonTH data 
     if page == pages.index("emonTH Data"):
-        nodeid = 'emonth2_23'
+        nodeid = None
+        for candidate in inputs:
+            if candidate.lower() in ('emonth2_23', 'emonth3_30'):
+                if nodeid is None:
+                    nodeid = candidate
+                candidate_inputs = {k.lower(): v for k, v in inputs[candidate].items()}
+                if any(
+                    f in candidate_inputs and 'time' in candidate_inputs[f]
+                    and (time.time() - float(candidate_inputs[f]['time'])) < 120
+                    for f in ('temperature', 'rssi')
+                ):
+                    nodeid = candidate
+                    break
+
+        node_inputs = {k.lower(): v for k, v in inputs[nodeid].items()} if nodeid in inputs else {}
+
         name = 'temperature'
-        if nodeid in inputs:
-            if name in inputs[nodeid] and 'value' in inputs[nodeid][name]:
-                updated_ago = time.time() - float(inputs[nodeid][name]['time'])
-                value = float(inputs[nodeid][name]['value'])
-                if updated_ago < 120:
-                    # TEMPERATURE 0°C (10s ago)
-                    drawText(0,0,'INDOOR: %.0f°C (%ds)' % (value, updated_ago))
-                else:
-                    drawText(0,0,'INDOOR: ERROR')
+        if name in node_inputs and 'value' in node_inputs[name]:
+            updated_ago = time.time() - float(node_inputs[name]['time'])
+            value = float(node_inputs[name]['value'])
+            if updated_ago < 120:
+                # TEMPERATURE 0°C (10s ago)
+                drawText(0,0,'INDOOR: %.0f°C (%ds)' % (value, updated_ago))
             else:
                 drawText(0,0,'INDOOR: ERROR')
         else:
             drawText(0,0,'INDOOR: ERROR')
 
-        nodeid = 'emonth2_23'
         name = 'rssi'
-        if nodeid in inputs:
-            if name in inputs[nodeid] and 'value' in inputs[nodeid][name]:
-                updated_ago = time.time() - float(inputs[nodeid][name]['time'])
-                value = float(inputs[nodeid][name]['value'])
-                if updated_ago < 120:
-                    # RSSI 0dBm (10s ago)
-                    drawText(0, 14, 'SIGNAL: %d%% (%ds)' % (rssi_to_percentage(value), updated_ago), True)
-                else:
-                    drawText(0,14,'SIGNAL: NONE',True)
+        if name in node_inputs and 'value' in node_inputs[name]:
+            updated_ago = time.time() - float(node_inputs[name]['time'])
+            value = float(node_inputs[name]['value'])
+            if updated_ago < 120:
+                # RSSI 0dBm (10s ago)
+                drawText(0, 14, 'SIGNAL: %d%% (%ds)' % (rssi_to_percentage(value), updated_ago), True)
             else:
                 drawText(0,14,'SIGNAL: NONE',True)
         else:
