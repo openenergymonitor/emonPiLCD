@@ -94,6 +94,10 @@ lcd_i2c = ['3c']
 
 # Page sets: the emonHP set is used when emoncms has inputs from the heat pump node
 HEATPUMP_NODE = 'heatpump'
+# emonHP2 M-Bus fault line (GPIO18, physical pin 12), read by emonHub's digital
+# input interfacer: 1 = the STM32 has switched M-Bus off due to overcurrent
+MBUS_FAULT_NODE = 'gpio'
+MBUS_FAULT_INPUT = 'pin12'
 PAGES_DEFAULT = [
     "System Info",
     "Uptime",
@@ -276,13 +280,29 @@ def update_pages():
     logger.info("Using " + ("emonHP" if pages is PAGES_HEATPUMP else "default") + " page set")
 
 
-def get_heatpump_inputs():
+def get_node_inputs(nodeid):
     inputs = {}
     for inputid in r.smembers('user:inputs:1'):
         input_obj = r.hgetall('input:' + inputid)
-        if input_obj.get('nodeid') == HEATPUMP_NODE:
+        if input_obj.get('nodeid') == nodeid:
             inputs[input_obj.get('name')] = r.hgetall('input:lastvalue:' + inputid)
     return inputs
+
+
+def get_heatpump_inputs():
+    return get_node_inputs(HEATPUMP_NODE)
+
+
+def mbus_fault():
+    """True if emonHP2 reports an M-Bus overcurrent fault (recent value of 1).
+    False on other hardware, where the input does not exist."""
+    lastvalue = get_node_inputs(MBUS_FAULT_NODE).get(MBUS_FAULT_INPUT)
+    try:
+        updated_ago = time.time() - float(lastvalue['time'])
+        value = float(lastvalue['value'])
+    except (KeyError, TypeError, ValueError):
+        return False
+    return updated_ago < 30 and value == 1
 
 
 def format_heatpump_power(label, lastvalue):
@@ -330,7 +350,10 @@ def updateLCD():
     if "emonHP Data" in pages and page == pages.index("emonHP Data"):
         inputs = get_heatpump_inputs()
         drawText(0,0,format_heatpump_power('ELEC', inputs.get('electric_Power')))
-        drawText(0,14,format_heatpump_power('HEAT', inputs.get('heatmeter_Power')),True)
+        if mbus_fault():
+            drawText(0,14,'HEAT: M-Bus FAULT',True)
+        else:
+            drawText(0,14,format_heatpump_power('HEAT', inputs.get('heatmeter_Power')),True)
         return
 
     # Now display the appropriate LCD page
