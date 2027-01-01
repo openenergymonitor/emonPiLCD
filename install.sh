@@ -18,7 +18,7 @@ else
     sudo apt-get install -y python3-rpi.gpio
 fi
 
-sudo apt-get install -y python3-smbus i2c-tools python3-gpiozero
+sudo apt-get install -y python3-smbus i2c-tools python3-gpiozero python3-serial
 sudo apt-get install -y libopenjp2-7
 pip3 install redis paho-mqtt xmltodict requests adafruit-circuitpython-ssd1306 Pillow
 

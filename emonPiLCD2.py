@@ -21,6 +21,10 @@ import json
 import redis
 import paho.mqtt.client as mqtt
 from gpiozero import Button
+try:
+    import serial  # pyserial, used for the emonHP2 STM32 command port
+except ImportError:
+    serial = None
 
 # Local files
 
@@ -85,6 +89,9 @@ lcd_update_sec = config.getint('general', 'lcd_update_sec')
 
 # Push button GPIO (BCM): 4 on emonPi2 and emonHP, 17 on emonHP2
 button_gpio = config.getint('general', 'button_gpio', fallback=4)
+
+# emonHP2 STM32 command port, used to re-enable M-Bus after a fault. Empty: disabled
+stm32_serial_port = config.get('general', 'stm32_serial_port', fallback='').strip()
 # ------------------------------------------------------------------------------------
 # I2C LCD: each I2C address will be tried in consecutive order until LCD is found
 # The first address that matches a device on the I2C bus will be used for the I2C LCD
@@ -98,6 +105,8 @@ HEATPUMP_NODE = 'heatpump'
 # input interfacer: 1 = the STM32 has switched M-Bus off due to overcurrent
 MBUS_FAULT_NODE = 'gpio'
 MBUS_FAULT_INPUT = 'pin12'
+# Time M-Bus was last re-enabled from the LCD: fault readings from before then are ignored
+mbus_enabled_time = 0
 PAGES_DEFAULT = [
     "System Info",
     "Uptime",
@@ -184,10 +193,29 @@ def drawText(x,y,msg,update=False):
 
 def buttonPressLong():
     global page, pages
+    global mbus_enabled_time
     
     logger.info("Mode button LONG press")
 
-    if page == pages.index("SSH"):
+    if is_mbus_reset_page():
+        logger.info("Re-enabling M-Bus")
+        drawText(0,0,'Re-enabling M-Bus',True)
+        state = stm32_mbus_enable()
+        if state == 'Enabled':
+            mbus_enabled_time = time.time()
+            msg = 'M-Bus re-enabled'
+        elif state == 'Over Current Error':
+            msg = 'M-Bus still faulted'
+        elif state is None:
+            msg = 'M-Bus: no reply'
+        else:
+            msg = 'M-Bus: ' + state
+        logger.info(msg)
+        drawText(0,0,msg,True)
+        time.sleep(2)
+        updateLCD()
+
+    elif page == pages.index("SSH"):
         ret = subprocess.call(ssh_status, shell=True)
         if ret > 0:
             drawText(0,0,'Enabling SSH',True)
@@ -302,7 +330,41 @@ def mbus_fault():
         value = float(lastvalue['value'])
     except (KeyError, TypeError, ValueError):
         return False
+    if float(lastvalue['time']) <= mbus_enabled_time:
+        # Reading taken before the bus was re-enabled, wait for a new one
+        return False
     return updated_ago < 30 and value == 1
+
+
+def mbus_reset_available():
+    """True if an M-Bus fault can be cleared from the LCD (emonHP2 with the
+    STM32 serial port configured, and a fault present)."""
+    return bool(stm32_serial_port) and serial is not None and mbus_fault()
+
+
+def stm32_mbus_enable():
+    """Send b1 to the STM32 to re-enable M-Bus, then b to read back its state.
+    Returns 'Enabled', 'Disabled' or 'Over Current Error', or None on no reply."""
+    try:
+        with serial.Serial(stm32_serial_port, 115200, timeout=1) as ser:
+            # Leading CRLF clears any partial line in the STM32's command buffer
+            ser.write(b'\r\nb1\r\n')
+            time.sleep(0.5)
+            ser.reset_input_buffer()
+            ser.write(b'b\r\n')
+            reply = ser.read(256).decode('ascii', errors='replace')
+    except Exception as e:
+        logger.error("STM32 serial port %s: %s" % (stm32_serial_port, e))
+        return None
+    logger.info("STM32 reply to b: %s" % reply.strip())
+    for state in ('Over Current Error', 'Enabled', 'Disabled'):
+        if 'MBus: ' + state in reply:
+            return state
+    return None
+
+
+def is_mbus_reset_page():
+    return "emonHP Data" in pages and page == pages.index("emonHP Data") and mbus_reset_available()
 
 
 def format_heatpump_power(label, lastvalue):
@@ -348,6 +410,11 @@ def updateLCD():
 
     # Display emonHP data
     if "emonHP Data" in pages and page == pages.index("emonHP Data"):
+        if mbus_reset_available():
+            # M-Bus fault that can be cleared from here: show how
+            drawText(0,0,'HEAT: M-Bus FAULT')
+            drawText(0,14,'Hold 5s to reset',True)
+            return
         inputs = get_heatpump_inputs()
         drawText(0,0,format_heatpump_power('ELEC', inputs.get('electric_Power')))
         if mbus_fault():
@@ -692,7 +759,7 @@ def main():
                     
         if btn_state:
             press_time = math.floor(now - btn_press_timer)
-            if page == pages.index("WiFi AP Toggle") or page == pages.index("SSH") or page == pages.index("Shutdown"):
+            if page == pages.index("WiFi AP Toggle") or page == pages.index("SSH") or page == pages.index("Shutdown") or is_mbus_reset_page():
                 if press_time>=1.0 and press_time<=5.0:
                     draw.rectangle((108, 15, 120, 25), outline=0, fill=0)
                     draw.text((110,14), str(press_time), font=font, fill=255)
