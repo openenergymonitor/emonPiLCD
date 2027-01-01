@@ -35,8 +35,11 @@ path = os.path.dirname(os.path.realpath(__file__))
 version = '5'
 # ------------------------------------------------------------------------------------
 
+# Settings in the local config file override the defaults in the repository,
+# so device-specific settings (e.g. button_gpio on emonHP2) survive updates
+local_config_file = '/etc/emonpilcd/emonpilcd.cfg'
 config = configparser.ConfigParser()
-config.read(path + '/emonPiLCD.cfg')  # FIXME should live in /etc, not /usr/share/emonPiLCD
+config.read([path + '/emonPiLCD.cfg', local_config_file])
 
 # ------------------------------------------------------------------------------------
 # MQTT Settings
@@ -79,6 +82,9 @@ feed2_unit = config.get('general', 'feed2_unit')
 
 #How often the LCD is updated when a button is not pressed
 lcd_update_sec = config.getint('general', 'lcd_update_sec')
+
+# Push button GPIO (BCM): 4 on emonPi2 and emonHP, 17 on emonHP2
+button_gpio = config.getint('general', 'button_gpio', fallback=4)
 # ------------------------------------------------------------------------------------
 # I2C LCD: each I2C address will be tried in consecutive order until LCD is found
 # The first address that matches a device on the I2C bus will be used for the I2C LCD
@@ -570,15 +576,21 @@ def main():
     # Uses gpiozero library to handle short and long press https://gpiozero.readthedocs.io/en/stable/api_input.html?highlight=button
     # push_btn = Button(23, pull_up=False, hold_time=5, bounce_time=0.1)
     # No bounce time increases response time but may result in switch bouncing...
-    logger.info("Attaching push button interrupt...")
-    try:
-        push_btn = Button(4, pull_up=True, bounce_time=0.1, hold_time=5)
-        #push_btn.when_pressed = buttonPress
-        #push_btn.when_held = buttonPressLong
-        
-    except Exception:
-        logger.error("Failed to attach LCD push button interrupt...")
-        push_btn = None
+    logger.info("Attaching push button on GPIO%d..." % button_gpio)
+    push_btn = None
+    if button_gpio == 4 and os.path.exists('/dev/ttyAMA3'):
+        # On emonHP2, GPIO4 is UART3 TX for the RS485 (Modbus) meters.
+        # Claiming it as the button would stop the meters being read.
+        logger.error("GPIO4 is in use by UART3 (RS485 on emonHP2), push button not attached. "
+                     "Set button_gpio = 17 in " + local_config_file)
+    else:
+        try:
+            push_btn = Button(button_gpio, pull_up=True, bounce_time=0.1, hold_time=5)
+            #push_btn.when_pressed = buttonPress
+            #push_btn.when_held = buttonPressLong
+
+        except Exception:
+            logger.error("Failed to attach LCD push button interrupt...")
 
     logger.info("Connecting to redis server...")
     # We wait here until redis has successfully started up
